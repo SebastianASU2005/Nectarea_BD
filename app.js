@@ -533,7 +533,11 @@ async function synchronizeDatabase() {
     // ==========================================================
     await Usuario.sync(SYNC_OPTIONS);
     await Proyecto.sync(SYNC_OPTIONS);
-    //await Lote.sync({ alter: true });
+    // Lote: SIN `alter` (rompía los ENUMs de estado), pero SÍ se crea si no existe.
+    // Sin esta línea, sobre una base de datos VACÍA el arranque fallaba con
+    // 'relation "lote" does not exist' (Puja y otras tablas tienen FK a lote).
+    // En una base existente es un no-op. Se crea aquí (Fase 2) para incluir sus FKs.
+    await Lote.sync();
     await SuscripcionProyecto.sync(SYNC_OPTIONS);
     await SuscripcionCancelada.sync(SYNC_OPTIONS);
     await CuotaMensual.sync(SYNC_OPTIONS);

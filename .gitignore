@@ -25,3 +25,7 @@ Thumbs.db
 /dist
 /build
 .kilo/
+# Migración de clientes: contiene DATOS PERSONALES, nunca subir al repositorio
+Scripts/migracion/datos*.json
+!Scripts/migracion/datos.ejemplo.json
+Scripts/migracion/reporte-*.json

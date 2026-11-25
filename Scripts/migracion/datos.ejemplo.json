@@ -1,0 +1,81 @@
+{
+  "_nota": "DATOS FICTICIOS de ejemplo. Copiar a datos.json y reemplazar por los reales. Ver LEEME.md.",
+  "fecha_corte": "2026-11-19",
+
+  "proyectos": [
+    {
+      "ref": "HUASI3",
+      "nombre_proyecto": "Comunidad Barrio Huasi III",
+      "descripcion": "Barrio ubicado en El Challao",
+      "forma_juridica": "Compraventa",
+      "ubicacion": "El Challao, Mendoza",
+      "plazo_inversion": 12,
+      "obj_suscripciones": 50,
+      "suscripciones_minimas": 0,
+      "fecha_inicio": "2026-05-28",
+      "fecha_cierre": "2026-07-31",
+      "fecha_inicio_proceso": "2026-06-01",
+      "cuota": {
+        "nombre_cemento": "Bolsa de cemento 50kg",
+        "valor_cemento_unidades": 1,
+        "valor_cemento": 10,
+        "porcentaje_plan": 70,
+        "porcentaje_administrativo": 10,
+        "porcentaje_iva": 21
+      }
+    },
+    {
+      "ref": "LASHERAS",
+      "nombre_proyecto": "Loteo Las Heras Etapa I",
+      "plazo_inversion": 24,
+      "obj_suscripciones": 30,
+      "fecha_inicio": "2026-02-01",
+      "fecha_cierre": "2026-03-31",
+      "fecha_inicio_proceso": "2026-03-15",
+      "cuota": {
+        "nombre_cemento": "Bolsa de cemento 50kg",
+        "valor_cemento_unidades": 200,
+        "valor_cemento": 12000,
+        "porcentaje_plan": 70,
+        "porcentaje_administrativo": 1,
+        "porcentaje_iva": 21
+      }
+    },
+    {
+      "ref": "MAIPU",
+      "nombre_proyecto": "Barrio Maipú Norte",
+      "plazo_inversion": 36,
+      "obj_suscripciones": 40,
+      "fecha_inicio": "2026-10-01",
+      "fecha_cierre": "2027-01-31",
+      "fecha_inicio_proceso": null,
+      "cuota": {
+        "valor_cemento_unidades": 150,
+        "valor_cemento": 12000,
+        "porcentaje_plan": 70,
+        "porcentaje_administrativo": 1,
+        "porcentaje_iva": 21
+      }
+    }
+  ],
+
+  "clientes": [
+    { "dni": "30111222", "nombre": "Ana",    "apellido": "Gómez",   "email": "ana.gomez@example.com",    "telefono": "2614000001" },
+    { "dni": "28.333.444", "nombre": "Bruno", "apellido": "Pérez",  "email": "Bruno.Perez@example.com",  "telefono": "2614000002" },
+    { "dni": "35555666", "nombre": "Carla",  "apellido": "Ruiz",    "email": "carla.ruiz@example.com",   "telefono": "2614000003" },
+    { "dni": "27777888", "nombre": "Diego",  "apellido": "Sosa",    "email": "diego.sosa@example.com",   "telefono": "2614000004" },
+    { "dni": "33999000", "nombre": "Elena",  "apellido": "Torres",  "email": "elena.torres@example.com", "telefono": "2614000005" },
+    { "dni": "31222333", "nombre": "Fabián", "apellido": "Luna",    "email": "fabian.luna@example.com",  "telefono": "2614000006" }
+  ],
+
+  "suscripciones": [
+    { "ref": "HU-001", "dni": "30111222", "proyecto": "HUASI3", "plan_adhesion": "6_cuotas", "cuotas_adhesion_pagadas": 6, "cuotas_mensuales_pagadas": 5, "observaciones": "al día" },
+    { "ref": "HU-002", "dni": "30111222", "proyecto": "HUASI3", "plan_adhesion": "contado", "cuotas_adhesion_pagadas": 1, "cuotas_mensuales_pagadas": 5, "token_disponible": "no", "observaciones": "segunda suscripción; ya usó su token" },
+    { "ref": "HU-003", "dni": "28333444", "proyecto": "HUASI3", "plan_adhesion": "3_cuotas", "cuotas_adhesion_pagadas": 3, "cuotas_mensuales_pagadas": 3, "cuotas_mensuales_adeudadas": 2, "observaciones": "debe 2 cuotas" },
+    { "ref": "HU-004", "dni": "35555666", "proyecto": "HUASI3", "plan_adhesion": "exenta", "cuotas_mensuales_pagadas": 5, "cuotas_mensuales_adelantadas": 2, "observaciones": "pagó diciembre y enero por adelantado" },
+    { "ref": "LH-001", "dni": "27777888", "proyecto": "LASHERAS", "plan_adhesion": "contado", "cuotas_adhesion_pagadas": 1, "cuotas_mensuales_pagadas": 8, "monto_cuota_pagada": "70.000,00", "saldo_a_favor": 15000 },
+    { "ref": "LH-002", "dni": "28333444", "proyecto": "LASHERAS", "plan_adhesion": "contado", "cuotas_adhesion_pagadas": 1, "fecha_primera_cuota": "2026-08-10", "cuotas_mensuales_pagadas": 4, "observaciones": "se sumó en julio" },
+    { "ref": "LH-003", "dni": "33999000", "proyecto": "LASHERAS", "plan_adhesion": "6_cuotas", "cuotas_adhesion_pagadas": 4, "cuotas_mensuales_pagadas": 0, "observaciones": "adhesión a medio pagar" },
+    { "ref": "MA-001", "dni": "31222333", "proyecto": "MAIPU", "plan_adhesion": "3_cuotas", "cuotas_adhesion_pagadas": 1 }
+  ]
+}
