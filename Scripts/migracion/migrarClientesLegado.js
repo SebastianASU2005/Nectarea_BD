@@ -36,6 +36,10 @@
 //                        de inicio real y los meses restantes. Desde el siguiente día 1 el
 //                        cron genera las cuotas de todos sus suscriptores.
 //
+//   --actualizar-montos  Para suscripciones YA migradas: reemplaza el monto de cada cuota
+//                        pagada por el de 'montos_cuotas_pagadas' (cuando llegan los montos
+//                        reales después de la carga) y recalcula el total pagado.
+//
 //   --no-crear-usuarios  Solo vincula clientes que YA tienen cuenta (buscados por DNI y
 //                        luego por email). Los que no se registraron quedan "pendientes"
 //                        y se migran en una próxima ejecución.
@@ -80,6 +84,7 @@ const opt = (name) => {
 };
 const APLICAR = flag("aplicar");
 const CREAR_USUARIOS = !flag("no-crear-usuarios");
+const ACTUALIZAR_MONTOS = flag("actualizar-montos");
 const ARCHIVO = opt("archivo") || "Scripts/migracion/datos.json";
 const INICIAR = opt("iniciar")
   ? opt("iniciar").split(",").map((x) => x.trim()).filter(Boolean)
@@ -350,6 +355,24 @@ function validarYNormalizar(datos) {
     const montoCuotaPagada = s.monto_cuota_pagada === undefined ? null : num(s.monto_cuota_pagada);
     if (Number.isNaN(montoCuotaPagada) || (montoCuotaPagada !== null && montoCuotaPagada <= 0))
       E(d, "'monto_cuota_pagada' inválido.");
+
+    // Monto REAL de cada cuota pagada (cuota 1, 2, 3…), si se conoce.
+    let montosCuotas = null;
+    if (s.montos_cuotas_pagadas !== undefined && s.montos_cuotas_pagadas !== null) {
+      if (!Array.isArray(s.montos_cuotas_pagadas)) {
+        E(d, "'montos_cuotas_pagadas' debe ser una lista: [monto cuota 1, monto cuota 2, ...].");
+      } else {
+        montosCuotas = s.montos_cuotas_pagadas.map(num);
+        if (montosCuotas.length !== pagadas)
+          E(d, `'montos_cuotas_pagadas' tiene ${montosCuotas.length} montos pero 'cuotas_mensuales_pagadas' es ${pagadas}.`);
+        montosCuotas.forEach((m, i) => {
+          if (m === null || Number.isNaN(m) || m <= 0)
+            E(d, `'montos_cuotas_pagadas': el monto de la cuota ${i + 1} ("${s.montos_cuotas_pagadas[i]}") es inválido.`);
+        });
+        if (montoCuotaPagada !== null)
+          E(d, "usar 'montos_cuotas_pagadas' o 'monto_cuota_pagada', no los dos.");
+      }
+    }
     const saldo = s.saldo_a_favor === undefined ? 0 : num(s.saldo_a_favor);
     if (Number.isNaN(saldo) || saldo < 0) E(d, "'saldo_a_favor' inválido.");
 
@@ -393,6 +416,7 @@ function validarYNormalizar(datos) {
       adeudadas,
       adelantadas,
       montoCuotaPagada,
+      montosCuotas,
       saldo: saldo || 0,
       tokenDisponible: siNo(s.token_disponible, true),
       fPrimera,
@@ -628,8 +652,43 @@ async function migrar(v, reporte) {
 
     // ---------------- Suscripciones ----------------
     for (const s of v.suscripciones) {
-      if (await buscarControl("suscripcion", s.ref, t)) {
-        reporte.suscripciones.push({ ref: s.ref, accion: "ya existía" });
+      const idYaMigrada = await buscarControl("suscripcion", s.ref, t);
+      if (idYaMigrada) {
+        if (ACTUALIZAR_MONTOS && s.montosCuotas) {
+          // Reemplaza el monto de cada cuota pagada antes del sistema por el real.
+          const pagos = await Pago.findAll({
+            where: { id_suscripcion: idYaMigrada, estado_pago: "forzado" },
+            transaction: t,
+          });
+          let cambiadas = 0;
+          for (const pago of pagos) {
+            const real = s.montosCuotas[pago.mes - 1];
+            if (real === undefined || !String(pago.motivo || "").startsWith(MOTIVO_BASE)) continue;
+            if (round2(parseFloat(pago.monto)) !== round2(real)) {
+              await pago.update({ monto: round2(real).toFixed(2) }, { transaction: t });
+              cambiadas++;
+            }
+          }
+          const [[tot]] = await sequelize.query(
+            `SELECT
+               (SELECT COALESCE(SUM(pa.monto),0) FROM pago_adhesion pa JOIN adhesion a ON a.id = pa.id_adhesion
+                 WHERE a.id_suscripcion = :id AND pa.estado IN ('pagado','forzado'))
+             + (SELECT COALESCE(SUM(p.monto),0) FROM pago p
+                 WHERE p.id_suscripcion = :id AND p.estado_pago IN ('pagado','forzado','cubierto_por_puja')) AS total`,
+            { replacements: { id: idYaMigrada }, transaction: t },
+          );
+          await SuscripcionProyecto.update(
+            { monto_total_pagado: round2(parseFloat(tot.total)).toFixed(2) },
+            { where: { id: idYaMigrada }, transaction: t },
+          );
+          reporte.suscripciones.push({
+            ref: s.ref,
+            accion: `montos actualizados (${cambiadas} cuotas)`,
+            total_pagado: round2(parseFloat(tot.total)),
+          });
+        } else {
+          reporte.suscripciones.push({ ref: s.ref, accion: "ya existía" });
+        }
         continue;
       }
       const usuario = usuariosDb.get(s.dni);
@@ -664,10 +723,12 @@ async function migrar(v, reporte) {
       // y esas cuotas quedan "Cubierto" sin cobrarle nada al cliente.
       const saldoAdelantado = round2(round2(montoHistorico) * s.adelantadas);
       const saldoTotal = round2(s.saldo + saldoAdelantado);
+      // Monto de la cuota N° mes: el real si se informó, si no el histórico/actual.
+      const montoDeCuota = (mes) => round2(s.montosCuotas ? s.montosCuotas[mes - 1] : montoHistorico);
+      let sumaCuotas = 0;
+      for (let mes = 1; mes <= s.pagadas; mes++) sumaCuotas += montoDeCuota(mes);
       const totalPagado = round2(
-        round2(montoAdhCuota) * (exenta ? 0 : s.adhPagadas) +
-          round2(montoHistorico) * s.pagadas +
-          saldoAdelantado,
+        round2(montoAdhCuota) * (exenta ? 0 : s.adhPagadas) + sumaCuotas + saldoAdelantado,
       );
       const motivo = (extra) =>
         `${MOTIVO_BASE} (ref ${s.ref})${extra ? ` — ${extra}` : ""}${s.observaciones ? ` — ${s.observaciones}` : ""}`.slice(0, 500);
@@ -688,6 +749,12 @@ async function migrar(v, reporte) {
         { transaction: t },
       );
       await proyecto.increment("suscripciones_actuales", { by: 1, transaction: t });
+      // Fecha de alta REAL (la de su adhesión en el sistema anterior), no la de la migración:
+      // es la que el cliente ve como "Alta" en sus planes.
+      await sequelize.query(
+        `UPDATE suscripcion_proyecto SET "createdAt" = :fecha WHERE id = :id`,
+        { replacements: { fecha: aDate(s.fAdhesion), id: suscripcion.id }, transaction: t },
+      );
 
       // --- Adhesión ---
       const pagosAdhFechas = Array.from({ length: s.adhPagadas }, (_, i) => dia10(s.fAdhesion, i + 1));
@@ -732,7 +799,7 @@ async function migrar(v, reporte) {
             id_suscripcion: suscripcion.id,
             id_usuario: usuario.id,
             id_proyecto: proyecto.id,
-            monto: montoHistorico.toFixed(2),
+            monto: montoDeCuota(mes).toFixed(2),
             fecha_vencimiento: fecha,
             fecha_pago: fecha,
             estado_pago: "forzado",
@@ -906,6 +973,9 @@ function imprimirReporte(v, reporte) {
   }
   const creados = reporte.usuarios.filter((u) => u.accion === "creado").length;
   console.log(`👤 Usuarios: ${creados} creados, ${reporte.usuarios.length - creados} vinculados a cuentas existentes`);
+  reporte.suscripciones
+    .filter((s) => s.accion.startsWith("montos actualizados"))
+    .forEach((s) => console.log(`💲 ${s.ref}: ${s.accion} — total pagado ahora $${s.total_pagado}`));
   console.log(
     `📄 Suscripciones: ${contar("creada")} creadas, ${contar("ya existía")} ya migradas antes, ` +
       `${contar("pendiente (cliente sin cuenta)")} pendientes, ${contar("omitida (conflicto con el cliente)")} omitidas`,

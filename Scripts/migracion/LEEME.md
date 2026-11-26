@@ -16,6 +16,7 @@ Carga en la base de datos los proyectos que ya están en marcha, sus clientes, l
 | Meses pagados por adelantado | Se cargan como **saldo a favor**. El sistema los descuenta solo cada mes y esas cuotas aparecen como "Cubierto". |
 | Token de subasta | 1 si la adhesión está completa (salvo que se indique que ya lo usó). |
 | Resumen de cuenta | Se crea con las cuotas pagadas y el porcentaje real. |
+| Fecha de alta | La de su adhesión original (`fecha_adhesion`), no la del día de la migración. |
 
 ## Qué NO hace (a propósito)
 
@@ -78,7 +79,8 @@ Imágenes, lotes y demás datos visuales del proyecto se completan después desd
 | `cuotas_mensuales_pagadas` | sí | 5 | Solo las de meses que **ya pasaron**, incluido el actual si ya lo pagó |
 | `cuotas_mensuales_adeudadas` | no | 2 | Meses que ya pasaron y **no** pagó |
 | `cuotas_mensuales_adelantadas` | no | 2 | Meses **futuros** que ya pagó |
-| `monto_cuota_pagada` | no | 70000 | Lo que pagaba por cuota, si era distinto de la cuota actual |
+| `montos_cuotas_pagadas` | no | `[95000, 97850, …]` | **Monto real de cada cuota pagada**, en orden (cuota 1, 2, 3…). Tiene que haber uno por cada cuota pagada. Así el capital aportado que ve el cliente es el real |
+| `monto_cuota_pagada` | no | 70000 | Un único monto para todas las cuotas pagadas (si no tienes el detalle). No se usa junto con el anterior |
 | `saldo_a_favor` | no | 15000 | Dinero a favor del cliente |
 | `token_disponible` | no | `no` | `no` si ya usó su token en una subasta |
 | `fecha_adhesion` | no | 2026-07-05 | Para las fechas históricas de la adhesión |
@@ -137,6 +139,17 @@ Para varios proyectos: `--iniciar=LTP02,OTRO,OTRO2`. Desde el **siguiente día 1
 **No uses el botón "Iniciar" del panel de admin para estos proyectos.** Ese botón envía a todos los suscriptores el correo de "el proyecto comenzó" y reemplaza la fecha de inicio real por la del día del clic. `--iniciar` no envía correos y conserva la fecha real y los meses restantes.
 
 ⚠️ **Inícialos antes del día 1 del mes siguiente a la fecha de corte.** Si lo haces después de ese día 1, la cuota de ese mes no se genera. En ese caso hay que cargarla como `cuotas_mensuales_adeudadas` (o como pagada, si ya la pagó).
+
+### Cargar los montos reales de cuotas después
+
+Si un cliente ya se migró y después llegan los montos reales de sus cuotas, agrega `montos_cuotas_pagadas` a su suscripción en el archivo y ejecuta:
+
+```
+node Scripts/migracion/migrarClientesLegado.js --archivo=Scripts/migracion/datos.godoy.json --actualizar-montos
+node Scripts/migracion/migrarClientesLegado.js --archivo=Scripts/migracion/datos.godoy.json --actualizar-montos --aplicar
+```
+
+Solo cambia el monto de las cuotas pagadas antes del sistema y recalcula el total pagado. No toca nada más, y se puede repetir sin problema.
 
 ### Opción: esperar a que los clientes se registren solos
 
