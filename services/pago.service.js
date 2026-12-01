@@ -1,6 +1,6 @@
 // Archivo: services/pago.service.js
 
-const { Op } = require("sequelize");
+const { Op } = require("sequelize");
 const { paginationOptions } = require("../utils/pagination");
 const Pago = require("../models/pago");
 const SuscripcionProyecto = require("../models/suscripcion_proyecto");
@@ -931,6 +931,34 @@ const pagoService = {
         userAgent,
         transaccion: t,
       });
+
+      // 📧 Avisar al cliente cuando el admin registra la cuota como abonada
+      // (forzado o pagado manual), igual que cuando paga por la pasarela.
+      // Solo si antes NO estaba abonada, y recién después de guardar el cambio.
+      if (["forzado", "pagado"].includes(nuevoEstado) && !anteriorEraPagado) {
+        t.afterCommit(async () => {
+          try {
+            const usuario = await Usuario.findByPk(pago.id_usuario);
+            const proyecto = await Proyecto.findByPk(pago.id_proyecto);
+            if (!usuario || !proyecto) return;
+            await emailService.notificarPagoRecibido(
+              usuario,
+              proyecto,
+              pago.monto,
+              pago.mes,
+            );
+            await mensajeService.enviarMensajeSistema(
+              usuario.id,
+              `Tu pago de $${pago.monto} para la cuota #${pago.mes} del proyecto "${proyecto.nombre_proyecto}" fue registrado por administración.`,
+            );
+          } catch (error) {
+            console.error(
+              `[updatePaymentStatus] Error al notificar el pago ${pago.id} (post-commit):`,
+              error.message,
+            );
+          }
+        });
+      }
 
       await t.commit();
       return pago;
