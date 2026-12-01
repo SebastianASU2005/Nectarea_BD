@@ -36,6 +36,12 @@
 //                        de inicio real y los meses restantes. Desde el siguiente día 1 el
 //                        cron genera las cuotas de todos sus suscriptores.
 //
+//   --deshacer=REF       Borra lo que cargó la migración para una suscripción (ref de la
+//                        suscripción, p. ej. LTP-02/A-01) o para todas las de un proyecto
+//                        (ref del proyecto, p. ej. LTP02), para volver a cargarlas. Se niega
+//                        si el cliente ya operó en el sistema (pagos por pasarela, contrato
+//                        firmado, pujas, bajas). Conserva el usuario y el proyecto.
+//
 //   --actualizar-montos  Para suscripciones YA migradas: reemplaza el monto de cada cuota
 //                        pagada por el de 'montos_cuotas_pagadas' (cuando llegan los montos
 //                        reales después de la carga) y recalcula el total pagado.
@@ -85,6 +91,9 @@ const opt = (name) => {
 const APLICAR = flag("aplicar");
 const CREAR_USUARIOS = !flag("no-crear-usuarios");
 const ACTUALIZAR_MONTOS = flag("actualizar-montos");
+const DESHACER = opt("deshacer")
+  ? opt("deshacer").split(",").map((x) => x.trim()).filter(Boolean)
+  : null;
 const ARCHIVO = opt("archivo") || "Scripts/migracion/datos.json";
 const INICIAR = opt("iniciar")
   ? opt("iniciar").split(",").map((x) => x.trim()).filter(Boolean)
@@ -330,13 +339,57 @@ function validarYNormalizar(datos) {
     if (refs.has(ref)) { E(d, `'ref' ${ref} repetida.`); continue; }
     refs.add(ref);
 
-    const plan = texto(s.plan_adhesion || "contado").toLowerCase();
+    // Pagos REALES de la adhesión (fecha y monto de cada recibo), si se conocen.
+    // El sistema solo admite planes de 1, 3 o 6 cuotas: con otra cantidad (p. ej. 4)
+    // se registra como un único pago por el total, con el detalle de cada recibo.
+    let adhRows = null;
+    if (s.adhesion_pagos !== undefined && s.adhesion_pagos !== null) {
+      if (!Array.isArray(s.adhesion_pagos) || s.adhesion_pagos.length === 0) {
+        E(d, "'adhesion_pagos' debe ser una lista de pagos: [{ monto, fecha_pago, ... }].");
+      } else {
+        const filas = s.adhesion_pagos.map((x, i) => {
+          const r = {
+            monto: num(x.monto),
+            pago: texto(x.fecha_pago),
+            venc: x.fecha_vencimiento ? texto(x.fecha_vencimiento) : texto(x.fecha_pago),
+            detalle: texto(x.detalle) || null,
+          };
+          if (!(r.monto > 0)) E(d, `'adhesion_pagos' ${i + 1}: monto inválido.`);
+          if (!esFecha(r.pago)) E(d, `'adhesion_pagos' ${i + 1}: 'fecha_pago' debe ser AAAA-MM-DD.`);
+          if (!esFecha(r.venc)) E(d, `'adhesion_pagos' ${i + 1}: 'fecha_vencimiento' debe ser AAAA-MM-DD.`);
+          return r;
+        });
+        if ([1, 3, 6].includes(filas.length)) {
+          adhRows = filas;
+        } else {
+          const total = round2(filas.reduce((a, r) => a + (r.monto || 0), 0));
+          adhRows = [
+            {
+              monto: total,
+              pago: filas[filas.length - 1].pago,
+              venc: filas[0].venc,
+              detalle: `Pagada en ${filas.length} cuotas: ` +
+                filas.map((r, i) => `${i + 1}) ${r.pago} $${r.monto}${r.detalle ? ` ${r.detalle}` : ""}`).join("; "),
+            },
+          ];
+          W(d, `la adhesión se pagó en ${filas.length} cuotas y el sistema solo admite 1, 3 o 6: se registra como un pago de $${total} con el detalle de cada recibo.`);
+        }
+      }
+    }
+
+    const plan = adhRows
+      ? { 1: "contado", 3: "3_cuotas", 6: "6_cuotas" }[adhRows.length]
+      : texto(s.plan_adhesion || "contado").toLowerCase();
     const cuotasTot = PLANES_ADHESION[plan];
     if (!cuotasTot) E(d, `'plan_adhesion' inválido: "${s.plan_adhesion}" (contado, 3_cuotas, 6_cuotas o exenta).`);
-    const adhPagadas = plan === "exenta" ? 1 : entero(s.cuotas_adhesion_pagadas, 0);
+    const adhPagadas = adhRows ? adhRows.length : plan === "exenta" ? 1 : entero(s.cuotas_adhesion_pagadas, 0);
     if (cuotasTot && !(adhPagadas >= 0 && adhPagadas <= cuotasTot))
       E(d, `'cuotas_adhesion_pagadas' debe estar entre 0 y ${cuotasTot}.`);
-    const montoAdhOverride = s.monto_adhesion === undefined ? null : num(s.monto_adhesion);
+    const montoAdhOverride = adhRows
+      ? round2(adhRows.reduce((a, r) => a + (r.monto || 0), 0))
+      : s.monto_adhesion === undefined
+        ? null
+        : num(s.monto_adhesion);
     if (Number.isNaN(montoAdhOverride) || (montoAdhOverride !== null && montoAdhOverride < 0))
       E(d, "'monto_adhesion' inválido.");
     const fAdhesion = s.fecha_adhesion ? texto(s.fecha_adhesion) : proyecto.fInicio;
@@ -356,9 +409,34 @@ function validarYNormalizar(datos) {
     if (Number.isNaN(montoCuotaPagada) || (montoCuotaPagada !== null && montoCuotaPagada <= 0))
       E(d, "'monto_cuota_pagada' inválido.");
 
+    // Detalle REAL de cada cuota pagada (monto, vencimiento, fecha de pago, recibo).
+    let detalleCuotas = null;
+    if (s.cuotas_pagadas_detalle !== undefined && s.cuotas_pagadas_detalle !== null) {
+      if (!Array.isArray(s.cuotas_pagadas_detalle)) {
+        E(d, "'cuotas_pagadas_detalle' debe ser una lista: [{ monto, fecha_vencimiento, fecha_pago, detalle }, ...].");
+      } else {
+        detalleCuotas = s.cuotas_pagadas_detalle.map((x, i) => {
+          const r = {
+            monto: num(x.monto),
+            venc: texto(x.fecha_vencimiento),
+            pago: texto(x.fecha_pago),
+            detalle: texto(x.detalle) || null,
+          };
+          if (!(r.monto > 0)) E(d, `'cuotas_pagadas_detalle' cuota ${i + 1}: monto inválido.`);
+          if (!esFecha(r.venc)) E(d, `'cuotas_pagadas_detalle' cuota ${i + 1}: 'fecha_vencimiento' debe ser AAAA-MM-DD.`);
+          if (!esFecha(r.pago)) E(d, `'cuotas_pagadas_detalle' cuota ${i + 1}: 'fecha_pago' debe ser AAAA-MM-DD.`);
+          return r;
+        });
+        if (detalleCuotas.length !== pagadas)
+          E(d, `'cuotas_pagadas_detalle' tiene ${detalleCuotas.length} cuotas pero 'cuotas_mensuales_pagadas' es ${pagadas}.`);
+        if (s.montos_cuotas_pagadas !== undefined || s.monto_cuota_pagada !== undefined)
+          E(d, "con 'cuotas_pagadas_detalle' no se usan 'montos_cuotas_pagadas' ni 'monto_cuota_pagada'.");
+      }
+    }
+
     // Monto REAL de cada cuota pagada (cuota 1, 2, 3…), si se conoce.
-    let montosCuotas = null;
-    if (s.montos_cuotas_pagadas !== undefined && s.montos_cuotas_pagadas !== null) {
+    let montosCuotas = detalleCuotas ? detalleCuotas.map((r) => r.monto) : null;
+    if (!detalleCuotas && s.montos_cuotas_pagadas !== undefined && s.montos_cuotas_pagadas !== null) {
       if (!Array.isArray(s.montos_cuotas_pagadas)) {
         E(d, "'montos_cuotas_pagadas' debe ser una lista: [monto cuota 1, monto cuota 2, ...].");
       } else {
@@ -386,7 +464,7 @@ function validarYNormalizar(datos) {
     if (proyecto.fProceso) {
       fPrimera = s.fecha_primera_cuota ? texto(s.fecha_primera_cuota) : dia10(proyecto.fProceso, 1);
       if (!esFecha(fPrimera)) E(d, "'fecha_primera_cuota' debe ser AAAA-MM-DD.");
-      else if (esFecha(hoy) && adhCompleta) {
+      else if (esFecha(hoy) && adhCompleta && !detalleCuotas) {
         // Cuotas que el sistema ya habría generado a la fecha de corte (una por cada día 1).
         const esperadas = Math.min(
           proyecto.plazo,
@@ -411,6 +489,8 @@ function validarYNormalizar(datos) {
       cuotasTot,
       adhPagadas,
       montoAdhOverride,
+      adhRows,
+      detalleCuotas,
       fAdhesion,
       pagadas,
       adeudadas,
@@ -519,8 +599,60 @@ async function migrar(v, reporte) {
           order: [["createdAt", "DESC"]],
           transaction: t,
         });
-        proyectosDb.set(p.ref, { proyecto, cuota });
-        reporte.proyectos.push({ ref: p.ref, id: proyecto.id, nombre: proyecto.nombre_proyecto, accion: "ya existía" });
+        // Si quedó sin suscripciones (p. ej. tras --deshacer), se actualizan sus datos
+        // de migración con los del archivo: fechas, plazo, cupo, meses restantes y cuota.
+        let accion = "ya existía";
+        let cuotaVigente = cuota;
+        const [[{ n: activas }]] = await sequelize.query(
+          `SELECT COUNT(*)::int AS n FROM suscripcion_proyecto WHERE id_proyecto = :id`,
+          { replacements: { id: proyecto.id }, transaction: t },
+        );
+        if (activas === 0) {
+          const enProceso = !!p.fProceso && !p.enEspera;
+          await proyecto.update(
+            {
+              plazo_inversion: p.plazo,
+              obj_suscripciones: p.obj,
+              suscripciones_minimas: p.minimas,
+              fecha_inicio: p.fInicio,
+              fecha_cierre: p.fCierre,
+              fecha_inicio_proceso: p.fProceso || null,
+              meses_restantes: p.fProceso ? p.mesesRestantes : null,
+              estado_proyecto: enProceso ? "En proceso" : "En Espera",
+              objetivo_notificado: enProceso,
+              monto_inversion: p.calc.valor_mensual_final.toFixed(2),
+            },
+            { transaction: t },
+          );
+          const igual =
+            cuota &&
+            Number(cuota.valor_cemento_unidades) === p.cuota.valor_cemento_unidades &&
+            round2(parseFloat(cuota.valor_cemento)) === round2(p.cuota.valor_cemento) &&
+            Number(cuota.total_cuotas_proyecto) === p.plazo &&
+            Math.abs(parseFloat(cuota.porcentaje_plan) - p.cuota.porcentaje_plan) < 1e-9 &&
+            Math.abs(parseFloat(cuota.porcentaje_administrativo) - p.cuota.porcentaje_administrativo) < 1e-9 &&
+            Math.abs(parseFloat(cuota.porcentaje_iva) - p.cuota.porcentaje_iva) < 1e-9;
+          if (!igual) {
+            cuotaVigente = await CuotaMensual.create(
+              {
+                id_proyecto: proyecto.id,
+                nombre_proyecto: proyecto.nombre_proyecto,
+                nombre_cemento_cemento: p.cuota.nombre_cemento_cemento,
+                valor_cemento_unidades: p.cuota.valor_cemento_unidades,
+                valor_cemento: p.cuota.valor_cemento,
+                total_cuotas_proyecto: p.plazo,
+                porcentaje_plan: p.cuota.porcentaje_plan,
+                porcentaje_administrativo: p.cuota.porcentaje_administrativo,
+                porcentaje_iva: p.cuota.porcentaje_iva,
+                ...p.calc,
+              },
+              { transaction: t },
+            );
+          }
+          accion = `ya existía, sin suscripciones: datos actualizados${igual ? "" : " (cuota nueva)"}`;
+        }
+        proyectosDb.set(p.ref, { proyecto, cuota: cuotaVigente });
+        reporte.proyectos.push({ ref: p.ref, id: proyecto.id, nombre: proyecto.nombre_proyecto, accion });
         continue;
       }
 
@@ -664,8 +796,17 @@ async function migrar(v, reporte) {
           for (const pago of pagos) {
             const real = s.montosCuotas[pago.mes - 1];
             if (real === undefined || !String(pago.motivo || "").startsWith(MOTIVO_BASE)) continue;
-            if (round2(parseFloat(pago.monto)) !== round2(real)) {
-              await pago.update({ monto: round2(real).toFixed(2) }, { transaction: t });
+            const cambios = {};
+            if (round2(parseFloat(pago.monto)) !== round2(real)) cambios.monto = round2(real).toFixed(2);
+            const det = s.detalleCuotas ? s.detalleCuotas[pago.mes - 1] : null;
+            if (det) {
+              if (pago.fecha_vencimiento !== det.venc) cambios.fecha_vencimiento = det.venc;
+              if (pago.fecha_pago !== det.pago) cambios.fecha_pago = det.pago;
+              const nuevoMotivo = `${MOTIVO_BASE} (ref ${s.ref}) — cuota mensual ${pago.mes}${det.detalle ? ` — ${det.detalle}` : ""}`.slice(0, 500);
+              if (pago.motivo !== nuevoMotivo) cambios.motivo = nuevoMotivo;
+            }
+            if (Object.keys(cambios).length) {
+              await pago.update(cambios, { transaction: t });
               cambiadas++;
             }
           }
@@ -727,9 +868,10 @@ async function migrar(v, reporte) {
       const montoDeCuota = (mes) => round2(s.montosCuotas ? s.montosCuotas[mes - 1] : montoHistorico);
       let sumaCuotas = 0;
       for (let mes = 1; mes <= s.pagadas; mes++) sumaCuotas += montoDeCuota(mes);
-      const totalPagado = round2(
-        round2(montoAdhCuota) * (exenta ? 0 : s.adhPagadas) + sumaCuotas + saldoAdelantado,
-      );
+      const adhAbonada = s.adhRows
+        ? s.adhRows.reduce((a, r) => a + round2(r.monto), 0)
+        : round2(montoAdhCuota) * (exenta ? 0 : s.adhPagadas);
+      const totalPagado = round2(adhAbonada + sumaCuotas + saldoAdelantado);
       const motivo = (extra) =>
         `${MOTIVO_BASE} (ref ${s.ref})${extra ? ` — ${extra}` : ""}${s.observaciones ? ` — ${s.observaciones}` : ""}`.slice(0, 500);
 
@@ -757,7 +899,9 @@ async function migrar(v, reporte) {
       );
 
       // --- Adhesión ---
-      const pagosAdhFechas = Array.from({ length: s.adhPagadas }, (_, i) => dia10(s.fAdhesion, i + 1));
+      const pagosAdhFechas = s.adhRows
+        ? s.adhRows.map((r) => r.pago)
+        : Array.from({ length: s.adhPagadas }, (_, i) => dia10(s.fAdhesion, i + 1));
       const adhesion = await Adhesion.create(
         {
           id_usuario: usuario.id,
@@ -781,11 +925,19 @@ async function migrar(v, reporte) {
           {
             id_adhesion: adhesion.id,
             numero_cuota: n,
-            monto: montoAdhCuota,
-            fecha_vencimiento: pagada ? pagosAdhFechas[n - 1] : dia10(vencPendienteAdh, n - s.adhPagadas - 1),
+            monto: s.adhRows ? s.adhRows[n - 1].monto : montoAdhCuota,
+            fecha_vencimiento: s.adhRows
+              ? s.adhRows[n - 1].venc
+              : pagada ? pagosAdhFechas[n - 1] : dia10(vencPendienteAdh, n - s.adhPagadas - 1),
             fecha_pago: pagada ? pagosAdhFechas[n - 1] : null,
             estado: pagada ? "forzado" : "pendiente",
-            motivo: pagada ? motivo(exenta ? "adhesión exenta" : `cuota de adhesión ${n}/${s.cuotasTot}`) : null,
+            motivo: pagada
+              ? motivo(
+                  exenta
+                    ? "adhesión exenta"
+                    : `cuota de adhesión ${n}/${s.cuotasTot}${s.adhRows && s.adhRows[n - 1].detalle ? ` — ${s.adhRows[n - 1].detalle}` : ""}`,
+                )
+              : null,
           },
           { transaction: t },
         );
@@ -793,6 +945,7 @@ async function migrar(v, reporte) {
 
       // --- Cuotas mensuales ---
       for (let mes = 1; mes <= s.pagadas; mes++) {
+        const real = s.detalleCuotas ? s.detalleCuotas[mes - 1] : null;
         const fecha = dia10(s.fPrimera, mes - 1);
         await Pago.create(
           {
@@ -800,11 +953,11 @@ async function migrar(v, reporte) {
             id_usuario: usuario.id,
             id_proyecto: proyecto.id,
             monto: montoDeCuota(mes).toFixed(2),
-            fecha_vencimiento: fecha,
-            fecha_pago: fecha,
+            fecha_vencimiento: real ? real.venc : fecha,
+            fecha_pago: real ? real.pago : fecha,
             estado_pago: "forzado",
             mes,
-            motivo: motivo(`cuota mensual ${mes}`),
+            motivo: motivo(`cuota mensual ${mes}${real && real.detalle ? ` — ${real.detalle}` : ""}`),
           },
           { transaction: t },
         );
@@ -958,6 +1111,107 @@ async function iniciarProyectos(refs) {
 }
 
 // =============================================================================
+// 3b. DESHACER UNA MIGRACIÓN (--deshacer=REF)
+// =============================================================================
+async function deshacer(refs) {
+  console.log(`A deshacer: ${refs.join(", ")}\n`);
+  const t = await sequelize.transaction();
+  const q = async (sql, replacements) =>
+    (await sequelize.query(sql, { replacements, transaction: t }))[0];
+  try {
+    await sequelize.query(`SELECT pg_advisory_xact_lock(hashtext('migracion_legado'))`, { transaction: t });
+    await asegurarTablaControl(t);
+    const admin = await Usuario.findOne({ where: { rol: "admin", activo: true }, order: [["id", "ASC"]], transaction: t });
+
+    // Resolver refs: de suscripción o de proyecto (todas sus suscripciones migradas).
+    const objetivos = [];
+    for (const ref of refs) {
+      const idSus = await buscarControl("suscripcion", ref, t);
+      if (idSus) { objetivos.push({ ref, id: idSus }); continue; }
+      const idProy = await buscarControl("proyecto", ref, t);
+      if (!idProy) throw new Error(`'${ref}' no es una suscripción ni un proyecto migrado.`);
+      const filas = await q(
+        `SELECT m.referencia, m.id_entidad FROM migracion_legado m
+           JOIN suscripcion_proyecto s ON s.id = m.id_entidad
+          WHERE m.tipo = 'suscripcion' AND s.id_proyecto = :p`,
+        { p: idProy },
+      );
+      if (!filas.length) console.log(C.warn(`⚠️  El proyecto ${ref} no tiene suscripciones migradas.`));
+      filas.forEach((f) => objetivos.push({ ref: f.referencia, id: f.id_entidad }));
+    }
+
+    for (const { ref, id } of objetivos) {
+      const sus = await SuscripcionProyecto.findByPk(id, { transaction: t, lock: t.LOCK.UPDATE });
+      if (!sus) {
+        await q(`DELETE FROM migracion_legado WHERE tipo='suscripcion' AND referencia=:ref`, { ref });
+        console.log(C.warn(`⚠️  ${ref}: la suscripción ya no existía; se limpia el registro.`));
+        continue;
+      }
+      // ¿El cliente ya operó en el sistema? Entonces NO se borra.
+      const [[chk]] = await sequelize.query(
+        `SELECT
+          (SELECT COUNT(*) FROM pago WHERE id_suscripcion=:id AND estado_pago IN ('pagado','cubierto_por_puja'))::int AS pagos_reales,
+          (SELECT COUNT(*) FROM transaccion WHERE id_suscripcion=:id
+              OR id_pago_mensual IN (SELECT id FROM pago WHERE id_suscripcion=:id))::int AS transacciones,
+          (SELECT COUNT(*) FROM pago_adhesion pa JOIN adhesion a ON a.id=pa.id_adhesion
+              WHERE a.id_suscripcion=:id AND (pa.estado='pagado' OR pa.id_transaccion IS NOT NULL))::int AS adhesion_real,
+          (SELECT COUNT(*) FROM contrato_firmado WHERE id_suscripcion_asociada=:id)::int AS contratos,
+          (SELECT COUNT(*) FROM puja WHERE id_suscripcion=:id)::int AS pujas,
+          (SELECT COUNT(*) FROM suscripcion_cancelada WHERE id_suscripcion_original=:id)::int AS bajas`,
+        { replacements: { id }, transaction: t },
+      );
+      const motivos = Object.entries(chk).filter(([, n]) => n > 0).map(([k, n]) => `${k}: ${n}`);
+      if (motivos.length) {
+        throw new Error(
+          `${ref} (suscripción ${id}) ya tiene actividad real en el sistema (${motivos.join(", ")}). No se borra nada.`,
+        );
+      }
+      const [[cnt]] = await sequelize.query(
+        `SELECT (SELECT COUNT(*) FROM pago WHERE id_suscripcion=:id)::int AS cuotas,
+                (SELECT COUNT(*) FROM adhesion WHERE id_suscripcion=:id)::int AS adhesiones`,
+        { replacements: { id }, transaction: t },
+      );
+      const previo = sus.toJSON();
+      await q(`DELETE FROM resumenes_cuentas WHERE id_suscripcion=:id`, { id });
+      await q(`DELETE FROM pago WHERE id_suscripcion=:id`, { id });
+      await q(`DELETE FROM pago_adhesion WHERE id_adhesion IN (SELECT id FROM adhesion WHERE id_suscripcion=:id)`, { id });
+      await q(`DELETE FROM adhesion WHERE id_suscripcion=:id`, { id });
+      await q(`DELETE FROM suscripcion_proyecto WHERE id=:id`, { id });
+      await q(
+        `UPDATE proyecto SET suscripciones_actuales = GREATEST(0, suscripciones_actuales - 1) WHERE id=:p`,
+        { p: sus.id_proyecto },
+      );
+      await q(`DELETE FROM migracion_legado WHERE tipo='suscripcion' AND referencia=:ref`, { ref });
+      await auditService.registrar({
+        usuarioId: admin ? admin.id : null,
+        accion: "MIGRACION_LEGADO_DESHACER",
+        entidadTipo: "SuscripcionProyecto",
+        entidadId: id,
+        datosPrevios: previo,
+        motivo: `Se deshace la migración de ${ref} para volver a cargarla`,
+        transaccion: t,
+      });
+      console.log(
+        C.ok(`🗑️  ${ref} (suscripción ${id}): borrada con su adhesión, ${cnt.cuotas} cuotas y su resumen.`) +
+          " El usuario y el proyecto se conservan.",
+      );
+    }
+    if (APLICAR) await t.commit();
+    else await t.rollback();
+  } catch (error) {
+    await t.rollback();
+    throw error;
+  }
+  console.log(`\n${LINEA}`);
+  console.log(
+    APLICAR
+      ? C.ok(C.bold("✅ DESHECHO. Ya puedes volver a cargar con el archivo corregido."))
+      : C.ok(C.bold("✅ SIMULACIÓN OK. No se borró nada. Agrega --aplicar para deshacer.")),
+  );
+  console.log(LINEA);
+}
+
+// =============================================================================
 // 4. PROGRAMA PRINCIPAL
 // =============================================================================
 function imprimirReporte(v, reporte) {
@@ -1022,6 +1276,13 @@ async function main() {
     }
   }
   console.log(`Base:     ${C.bold(destino)}`);
+
+  if (DESHACER) {
+    await sequelize.authenticate();
+    configureAssociations();
+    await deshacer(DESHACER);
+    return;
+  }
 
   if (INICIAR) {
     await sequelize.authenticate();

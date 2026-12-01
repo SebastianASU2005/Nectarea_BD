@@ -140,6 +140,19 @@ Para varios proyectos: `--iniciar=LTP02,OTRO,OTRO2`. Desde el **siguiente día 1
 
 ⚠️ **Inícialos antes del día 1 del mes siguiente a la fecha de corte.** Si lo haces después de ese día 1, la cuota de ese mes no se genera. En ese caso hay que cargarla como `cuotas_mensuales_adeudadas` (o como pagada, si ya la pagó).
 
+### Rehacer la carga de un cliente (`--deshacer`)
+
+Si un cliente se cargó con datos incorrectos y hay que volver a cargarlo:
+
+```
+node Scripts/migracion/migrarClientesLegado.js --deshacer=LTP-02/A-01            (simulación)
+node Scripts/migracion/migrarClientesLegado.js --deshacer=LTP-02/A-01 --aplicar  (de verdad)
+```
+
+Puedes pasar la `ref` de una suscripción, o la de un proyecto para deshacer todas sus suscripciones migradas. Borra solo lo que cargó la migración: la suscripción, su adhesión, sus cuotas y su resumen. **Conserva el usuario**, con su contraseña, y **el proyecto**, con imágenes y lotes. **Se niega** si el cliente ya operó en el sistema: pagos por pasarela, contrato firmado, pujas o baja.
+
+Después se vuelve a aplicar con el archivo corregido. Si el proyecto quedó sin suscripciones, también se actualizan sus fechas, plazo, cupo, meses restantes y cuota con los del archivo.
+
 ### Cargar los montos reales de cuotas después
 
 Si un cliente ya se migró y después llegan los montos reales de sus cuotas, agrega `montos_cuotas_pagadas` a su suscripción en el archivo y ejecuta:
