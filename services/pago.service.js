@@ -192,12 +192,14 @@ const pagoService = {
         return { message: "No hay más meses por pagar en esta suscripción." };
       }
 
-      const ultimoPago = await Pago.findOne({
-        where: { id_suscripcion: suscripcionId },
-        order: [["mes", "DESC"]],
-        transaction: t,
-      });
-      const proximoMes = ultimoPago ? ultimoPago.mes + 1 : 1;
+      // Número de la próxima cuota: el PRIMERO que todavía no existe (no "último + 1").
+      // Con cuotas pagadas por adelantado (p. ej. 83 y 84 de clientes migrados) así se
+      // sigue en orden (68, 69, …) en vez de saltar a 85. Sin huecos, da lo mismo que antes.
+      const [proximoMes] = await this._proximosNumerosDeCuota(
+        suscripcionId,
+        1,
+        t,
+      );
 
       const cuotaMensual = parseFloat(
         suscripcion.proyectoAsociado.monto_inversion,
@@ -764,13 +766,12 @@ const pagoService = {
         throw new Error("El monto por mes debe ser un número positivo válido.");
       }
 
-      // Obtener último mes pagado/generado
-      const ultimoPago = await Pago.findOne({
-        where: { id_suscripcion: suscripcionId },
-        order: [["mes", "DESC"]],
-        transaction: t,
-      });
-      const proximoMes = ultimoPago ? ultimoPago.mes + 1 : 1;
+      // Números de las próximas cuotas: los primeros que todavía no existen.
+      const numerosCuota = await this._proximosNumerosDeCuota(
+        suscripcionId,
+        mesesAGenerar,
+        t,
+      );
 
       // ✅ CORRECCIÓN: usar fecha base (próximo día 10)
       const fechaBase = this._getProximoVencimientoBase();
@@ -778,7 +779,7 @@ const pagoService = {
       let saldoRestante = parseFloat(suscripcion.saldo_a_favor);
 
       for (let i = 0; i < mesesAGenerar; i++) {
-        const numeroMes = proximoMes + i;
+        const numeroMes = numerosCuota[i];
 
         let montoAPagar = montoBase;
         let estadoPago = "pendiente";
@@ -992,6 +993,26 @@ const pagoService = {
    * Si hoy es antes o igual al día 10, la primera fecha será el día 10 del mes actual.
    * @returns {Date} Fecha base para el primer pago
    */
+  /**
+   * Devuelve los próximos `cantidad` números de cuota libres de una suscripción,
+   * en orden: primero los huecos (1, 2, 3… que no existan) y después el máximo + 1.
+   * Ej.: existen 1–67 y 83–84 → [68, 69, …]. Sin huecos → [máximo + 1, …].
+   */
+  async _proximosNumerosDeCuota(suscripcionId, cantidad, t) {
+    const existentes = await Pago.findAll({
+      where: { id_suscripcion: suscripcionId },
+      attributes: ["mes"],
+      transaction: t,
+      raw: true,
+    });
+    const usados = new Set(existentes.map((p) => Number(p.mes)));
+    const numeros = [];
+    for (let n = 1; numeros.length < cantidad; n++) {
+      if (!usados.has(n)) numeros.push(n);
+    }
+    return numeros;
+  },
+
   _getProximoVencimientoBase() {
     const hoy = new Date();
     const anio = hoy.getFullYear();

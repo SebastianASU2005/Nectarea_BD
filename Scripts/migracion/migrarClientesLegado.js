@@ -249,7 +249,14 @@ function validarYNormalizar(datos) {
       porcentaje_plan: fraccion(c.porcentaje_plan),
       porcentaje_administrativo: fraccion(c.porcentaje_administrativo),
       porcentaje_iva: fraccion(c.porcentaje_iva),
+      // Opcional: % de cuota pura mensual fijo sobre el valor móvil (ej. 0.88 = Fase 2).
+      porcentaje_cuota_mensual:
+        c.porcentaje_cuota_mensual === undefined || c.porcentaje_cuota_mensual === null || c.porcentaje_cuota_mensual === ""
+          ? null
+          : fraccion(c.porcentaje_cuota_mensual),
     };
+    if (cuota.porcentaje_cuota_mensual !== null && !(cuota.porcentaje_cuota_mensual > 0))
+      E(d, "'cuota.porcentaje_cuota_mensual' inválido (usar 0.88 para 0,88 %).");
     if (!(cuota.valor_cemento_unidades > 0)) E(d, "'cuota.valor_cemento_unidades' debe ser un entero > 0.");
     if (!(cuota.valor_cemento > 0)) E(d, "'cuota.valor_cemento' debe ser > 0.");
     for (const k of ["porcentaje_plan", "porcentaje_administrativo", "porcentaje_iva"]) {
@@ -417,16 +424,27 @@ function validarYNormalizar(datos) {
       } else {
         detalleCuotas = s.cuotas_pagadas_detalle.map((x, i) => {
           const r = {
+            // Número de cuota real (p. ej. 83 y 84 si se pagaron por adelantado).
+            mes: x.mes === undefined || x.mes === null ? i + 1 : entero(x.mes, NaN),
             monto: num(x.monto),
             venc: texto(x.fecha_vencimiento),
-            pago: texto(x.fecha_pago),
+            pago: texto(x.fecha_pago || x.fecha_vencimiento),
             detalle: texto(x.detalle) || null,
+            sinRegistro: siNo(x.sin_registro, false),
           };
-          if (!(r.monto > 0)) E(d, `'cuotas_pagadas_detalle' cuota ${i + 1}: monto inválido.`);
+          if (!(r.mes >= 1 && r.mes <= (proyecto.plazo || 9999)))
+            E(d, `'cuotas_pagadas_detalle' fila ${i + 1}: número de cuota inválido (${x.mes}).`);
+          // $0 solo si se marca explícitamente como cuota sin pago registrado.
+          if (Number.isNaN(r.monto) || r.monto === null || r.monto < 0 || (r.monto === 0 && !r.sinRegistro))
+            E(d, `'cuotas_pagadas_detalle' cuota ${r.mes}: monto inválido${r.monto === 0 ? " (para $0 marcar \"sin_registro\": true)" : ""}.`);
           if (!esFecha(r.venc)) E(d, `'cuotas_pagadas_detalle' cuota ${i + 1}: 'fecha_vencimiento' debe ser AAAA-MM-DD.`);
           if (!esFecha(r.pago)) E(d, `'cuotas_pagadas_detalle' cuota ${i + 1}: 'fecha_pago' debe ser AAAA-MM-DD.`);
           return r;
         });
+        const nums = detalleCuotas.map((r) => r.mes);
+        const repetidas = nums.filter((n, i) => nums.indexOf(n) !== i);
+        if (repetidas.length)
+          E(d, `'cuotas_pagadas_detalle': cuotas repetidas ${[...new Set(repetidas)].join(", ")}.`);
         if (detalleCuotas.length !== pagadas)
           E(d, `'cuotas_pagadas_detalle' tiene ${detalleCuotas.length} cuotas pero 'cuotas_mensuales_pagadas' es ${pagadas}.`);
         if (s.montos_cuotas_pagadas !== undefined || s.monto_cuota_pagada !== undefined)
@@ -491,6 +509,10 @@ function validarYNormalizar(datos) {
       montoAdhOverride,
       adhRows,
       detalleCuotas,
+      // Números de las cuotas pagadas (1..N, o los reales del detalle).
+      mesesPagados: detalleCuotas
+        ? detalleCuotas.map((r) => r.mes)
+        : Array.from({ length: Math.max(0, pagadas || 0) }, (_, i) => i + 1),
       fAdhesion,
       pagadas,
       adeudadas,
@@ -631,8 +653,27 @@ async function migrar(v, reporte) {
             Number(cuota.total_cuotas_proyecto) === p.plazo &&
             Math.abs(parseFloat(cuota.porcentaje_plan) - p.cuota.porcentaje_plan) < 1e-9 &&
             Math.abs(parseFloat(cuota.porcentaje_administrativo) - p.cuota.porcentaje_administrativo) < 1e-9 &&
-            Math.abs(parseFloat(cuota.porcentaje_iva) - p.cuota.porcentaje_iva) < 1e-9;
-          if (!igual) {
+            Math.abs(parseFloat(cuota.porcentaje_iva) - p.cuota.porcentaje_iva) < 1e-9 &&
+            (cuota.porcentaje_cuota_mensual == null ? null : parseFloat(cuota.porcentaje_cuota_mensual)) ===
+              p.cuota.porcentaje_cuota_mensual;
+          if (!igual && cuota) {
+            // Se actualiza la cuota existente (el sistema maneja una cuota por proyecto).
+            await cuota.update(
+              {
+                nombre_cemento_cemento: p.cuota.nombre_cemento_cemento,
+                valor_cemento_unidades: p.cuota.valor_cemento_unidades,
+                valor_cemento: p.cuota.valor_cemento,
+                total_cuotas_proyecto: p.plazo,
+                porcentaje_plan: p.cuota.porcentaje_plan,
+                porcentaje_administrativo: p.cuota.porcentaje_administrativo,
+                porcentaje_iva: p.cuota.porcentaje_iva,
+                porcentaje_cuota_mensual: p.cuota.porcentaje_cuota_mensual,
+                ...p.calc,
+              },
+              { transaction: t },
+            );
+            cuotaVigente = cuota;
+          } else if (!igual) {
             cuotaVigente = await CuotaMensual.create(
               {
                 id_proyecto: proyecto.id,
@@ -644,12 +685,13 @@ async function migrar(v, reporte) {
                 porcentaje_plan: p.cuota.porcentaje_plan,
                 porcentaje_administrativo: p.cuota.porcentaje_administrativo,
                 porcentaje_iva: p.cuota.porcentaje_iva,
+                porcentaje_cuota_mensual: p.cuota.porcentaje_cuota_mensual,
                 ...p.calc,
               },
               { transaction: t },
             );
           }
-          accion = `ya existía, sin suscripciones: datos actualizados${igual ? "" : " (cuota nueva)"}`;
+          accion = `ya existía, sin suscripciones: datos actualizados${igual ? "" : ` (cuota actualizada a $${p.calc.valor_mensual_final})`}`;
         }
         proyectosDb.set(p.ref, { proyecto, cuota: cuotaVigente });
         reporte.proyectos.push({ ref: p.ref, id: proyecto.id, nombre: proyecto.nombre_proyecto, accion });
@@ -693,6 +735,7 @@ async function migrar(v, reporte) {
           porcentaje_plan: p.cuota.porcentaje_plan,
           porcentaje_administrativo: p.cuota.porcentaje_administrativo,
           porcentaje_iva: p.cuota.porcentaje_iva,
+          porcentaje_cuota_mensual: p.cuota.porcentaje_cuota_mensual,
           ...p.calc,
         },
         { transaction: t },
@@ -794,11 +837,12 @@ async function migrar(v, reporte) {
           });
           let cambiadas = 0;
           for (const pago of pagos) {
-            const real = s.montosCuotas[pago.mes - 1];
+            const pos = s.mesesPagados.indexOf(pago.mes);
+            const real = pos >= 0 ? s.montosCuotas[pos] : undefined;
             if (real === undefined || !String(pago.motivo || "").startsWith(MOTIVO_BASE)) continue;
             const cambios = {};
             if (round2(parseFloat(pago.monto)) !== round2(real)) cambios.monto = round2(real).toFixed(2);
-            const det = s.detalleCuotas ? s.detalleCuotas[pago.mes - 1] : null;
+            const det = s.detalleCuotas && pos >= 0 ? s.detalleCuotas[pos] : null;
             if (det) {
               if (pago.fecha_vencimiento !== det.venc) cambios.fecha_vencimiento = det.venc;
               if (pago.fecha_pago !== det.pago) cambios.fecha_pago = det.pago;
@@ -865,9 +909,10 @@ async function migrar(v, reporte) {
       const saldoAdelantado = round2(round2(montoHistorico) * s.adelantadas);
       const saldoTotal = round2(s.saldo + saldoAdelantado);
       // Monto de la cuota N° mes: el real si se informó, si no el histórico/actual.
-      const montoDeCuota = (mes) => round2(s.montosCuotas ? s.montosCuotas[mes - 1] : montoHistorico);
+      // Monto de la i-ésima cuota pagada: el real si se informó, si no el histórico/actual.
+      const montoDePos = (i) => round2(s.montosCuotas ? s.montosCuotas[i] : montoHistorico);
       let sumaCuotas = 0;
-      for (let mes = 1; mes <= s.pagadas; mes++) sumaCuotas += montoDeCuota(mes);
+      for (let i = 0; i < s.pagadas; i++) sumaCuotas += montoDePos(i);
       const adhAbonada = s.adhRows
         ? s.adhRows.reduce((a, r) => a + round2(r.monto), 0)
         : round2(montoAdhCuota) * (exenta ? 0 : s.adhPagadas);
@@ -944,15 +989,16 @@ async function migrar(v, reporte) {
       }
 
       // --- Cuotas mensuales ---
-      for (let mes = 1; mes <= s.pagadas; mes++) {
-        const real = s.detalleCuotas ? s.detalleCuotas[mes - 1] : null;
+      for (let i = 0; i < s.pagadas; i++) {
+        const mes = s.mesesPagados[i];
+        const real = s.detalleCuotas ? s.detalleCuotas[i] : null;
         const fecha = dia10(s.fPrimera, mes - 1);
         await Pago.create(
           {
             id_suscripcion: suscripcion.id,
             id_usuario: usuario.id,
             id_proyecto: proyecto.id,
-            monto: montoDeCuota(mes).toFixed(2),
+            monto: montoDePos(i).toFixed(2),
             fecha_vencimiento: real ? real.venc : fecha,
             fecha_pago: real ? real.pago : fecha,
             estado_pago: "forzado",
@@ -963,6 +1009,10 @@ async function migrar(v, reporte) {
         );
       }
       const vencDeuda = proximoVencimiento(v.hoy);
+      // Las adeudadas toman los primeros números de cuota libres (igual que el cron).
+      const usados = new Set(s.mesesPagados);
+      const numerosDeuda = [];
+      for (let n = 1; numerosDeuda.length < s.adeudadas; n++) if (!usados.has(n)) numerosDeuda.push(n);
       for (let j = 1; j <= s.adeudadas; j++) {
         await Pago.create(
           {
@@ -972,7 +1022,7 @@ async function migrar(v, reporte) {
             monto: cuotaActual.toFixed(2),
             fecha_vencimiento: vencDeuda,
             estado_pago: "pendiente",
-            mes: s.pagadas + j,
+            mes: numerosDeuda[j - 1],
           },
           { transaction: t },
         );

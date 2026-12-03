@@ -80,6 +80,8 @@ Imágenes, lotes y demás datos visuales del proyecto se completan después desd
 | `cuotas_mensuales_adeudadas` | no | 2 | Meses que ya pasaron y **no** pagó |
 | `cuotas_mensuales_adelantadas` | no | 2 | Meses **futuros** que ya pagó |
 | `montos_cuotas_pagadas` | no | `[95000, 97850, …]` | **Monto real de cada cuota pagada**, en orden (cuota 1, 2, 3…). Tiene que haber uno por cada cuota pagada. Así el capital aportado que ve el cliente es el real |
+| `cuotas_pagadas_detalle` | no | `[{ "mes": 1, "monto": 16056.9, "fecha_vencimiento": "2021-05-10", "fecha_pago": "2021-05-11", "detalle": "Recibo R05 …" }, …]` | **Detalle real de cada cuota pagada.** `mes` es el número de cuota: permite cargar cuotas adelantadas con su número real (p. ej. 83 y 84). Una cuota que el estado de cuenta computa paga pero no tiene comprobante se carga con `"monto": 0, "sin_registro": true` |
+| `adhesion_pagos` | no | `[{ "monto": 35817, "fecha_pago": "2021-01-01", "detalle": "recibo R01" }, …]` | Pagos reales de la integración/adhesión. Con 1, 3 o 6 pagos se cargan tal cual; con otra cantidad, como un único pago por el total con el detalle de cada recibo |
 | `monto_cuota_pagada` | no | 70000 | Un único monto para todas las cuotas pagadas (si no tienes el detalle). No se usa junto con el anterior |
 | `saldo_a_favor` | no | 15000 | Dinero a favor del cliente |
 | `token_disponible` | no | `no` | `no` si ya usó su token en una subasta |
@@ -175,6 +177,8 @@ node Scripts/migracion/migrarClientesLegado.js --archivo=Scripts/migracion/datos
 Vincula solo a los que ya se registraron (por DNI; si no, por email) y lista los pendientes. Puedes repetirlo cada día con el mismo archivo: solo agrega a los nuevos. Cuando quieras cerrar, una ejecución sin `--no-crear-usuarios` crea las cuentas de los que falten.
 
 ---
+
+**Cuotas adelantadas:** el sistema genera cada mes **el primer número de cuota que todavía no existe**. Si un cliente pagó por adelantado la 83 y la 84, el cron sigue con la 68, 69… y termina en la 82. Si pagó de la 73 a la 84, termina en la 72.
 
 ## 3. Qué decirle a los clientes
 
